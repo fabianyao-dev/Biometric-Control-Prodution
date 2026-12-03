@@ -585,6 +585,11 @@ class BiometricSDK:
         via WBF (p. ej. el lector de la laptop), y si el externo se
         desconecta NO debe abrirse el integrado. Sin lector soportado
         devuelve False (la reconexion por hot-plug reintenta al capturar).
+
+        Tras un apagado completo el lector USB puede tardar varios segundos
+        en re-enumerarse en Windows, por lo que se reintentan la enumeracion
+        y la apertura con un breve delay entre intentos en lugar de fallar
+        al primer intento.
         """
         if not self.dpfpdd:
             log.warning("abrir_lector: dpfpdd.dll no cargada.")
@@ -594,14 +599,23 @@ class BiometricSDK:
         self._cerrar_lector()
 
         elegido = None
-        for info in self._enumerar_lectores():
-            if _es_lector_digitalpersona(info):
-                elegido = info
+        for intento in range(10):
+            for info in self._enumerar_lectores():
+                if _es_lector_digitalpersona(info):
+                    elegido = info
+                    break
+                log.info(
+                    "Lector ignorado (no es DigitalPersona): %s (VID %s)",
+                    _nombre_dispositivo(info), hex(info.id.vendor_id),
+                )
+            if elegido is not None:
                 break
-            log.info(
-                "Lector ignorado (no es DigitalPersona): %s (VID %s)",
-                _nombre_dispositivo(info), hex(info.id.vendor_id),
-            )
+            if intento < 9:
+                log.warning(
+                    "abrir_lector: intento %d fallo, reintentando en 2 s...",
+                    intento + 1,
+                )
+                time.sleep(2)
         if elegido is None:
             log.warning("Sin lector DigitalPersona conectado.")
             if not self._diag_mostrado:
