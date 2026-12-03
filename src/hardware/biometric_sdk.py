@@ -289,6 +289,11 @@ class BiometricSDK:
         Devuelve una lista de DPFPDD_DEV_INFO (posiblemente vacia). No abre
         ningun lector ni crashea si el SDK no esta disponible. Los cambios de
         deteccion se loguean a INFO; las consultas sin cambio, a DEBUG.
+
+        Al arrancar (despues de un apagado completo) el lector USB puede
+        tardar unos segundos en re-enumerarse en Windows, y dpfpdd_query_devices
+        puede devolver un error o cero dispositivos en los primeros intentos.
+        Por eso se reintenta brevemente en lugar de fallar al primer intento.
         """
         if not self.dpfpdd:
             return []
@@ -308,8 +313,11 @@ class BiometricSDK:
                           exc_info=True)
                 return []
             if res != 0 and res != DPFPDD_E_MORE_DATA:
-                log.warning("dpfpdd_query_devices fallo (res=%s)", hex(res))
-                return []
+                # Error del SDK: puede ser que el lector todavia no este
+                # listo tras un arranque. Reintentamos una vez antes de
+                # rendirnos.
+                time.sleep(1)
+                continue
             if cnt.value == 0:
                 dispositivos = []
             elif res == 0 or cnt.value <= capacidad:
@@ -888,18 +896,21 @@ class BiometricSDK:
         return resultados[0] if resultados else None
 
     def cerrar(self):
-        # Cierra el handle del lector si estaba abierto. No llama
-        # dpfpdd_exit(): al salir la app el proceso muere y Windows descarga
-        # las DLLs solas; el exit() desinicializa todo el SDK y deja el
-        # recurso USB en estado sucio, obligando a desconectar/reconectar
-        # el lector al volver a encender. dpfpdd_exit() se reserva para
-        # reiniciar_lector(), donde realmente se necesita reiniciar el SDK.
+        # Cierra el handle del lector y desinicializa el SDK. El exit() es
+        # necesario para liberar limpio el recurso USB; sin ello el lector
+        # queda reclamado por el driver y al volver a encender no se vuelve
+        # a detectar hasta desconectar/reconectar fisicamente.
         if self.h_reader and self.dpfpdd:
             try:
                 self.dpfpdd.dpfpdd_close(self.h_reader)
             except Exception:
                 log.warning("dpfpdd_close fallo al cerrar lector", exc_info=True)
             self.h_reader = None
+        if self.dpfpdd:
+            try:
+                self.dpfpdd.dpfpdd_exit()
+            except Exception:
+                log.warning("dpfpdd_exit fallo al cerrar SDK", exc_info=True)
 
 
 _SDK_UNICA = None
