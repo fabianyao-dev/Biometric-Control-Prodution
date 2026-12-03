@@ -35,6 +35,13 @@ class BiometricService:
         # tambien lo toman (capturar_huella, identificar...). Un Lock normal
         # haria deadlock.
         self._lock_lector = threading.RLock()
+        # Limpieza forzada al arrancar: libera cualquier handle o recurso USB
+        # que haya quedado ocupado por una instancia previa de la app o por el
+        # driver, para que el lector quede libre desde el primer instante.
+        try:
+            self.sdk.limpiar_arranque()
+        except Exception:  # noqa: BLE001 - nunca debe tumbar el arranque
+            log.error("limpiar_arranque del lector fallo", exc_info=True)
 
     @property
     def disponible(self):

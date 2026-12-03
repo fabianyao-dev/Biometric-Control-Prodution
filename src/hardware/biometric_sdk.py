@@ -542,6 +542,22 @@ class BiometricSDK:
         except Exception:  # noqa: BLE001
             pass
 
+    def limpiar_arranque(self):
+        """Limpia el estado del lector al iniciar la app.
+
+        Cierra cualquier handle previo (puede quedar bloqueado por una
+        instancia anterior que no se cerro bien), reinicia dpfpdd (exit +
+        init) para liberar limpio el recurso USB, y resetea la firma de
+        lectores para forzar una re-enumeracion limpia al primer intento de
+        apertura. Se llama una sola vez al crear el BiometricService.
+        """
+        log.info("Limpiando estado del lector al arrancar la app...")
+        self._cerrar_lector()
+        self._reinit_sdk()
+        self._firma_lectores = None
+        self._diag_mostrado = False
+        log.info("Limpieza de arranque del lector completada.")
+
     def reiniciar_lector(self) -> bool:
         """Reboot por software del lector: cierra el handle (puede quedar
         stale tras un desconecta/conecta del USB), reinicia dpfpdd,
