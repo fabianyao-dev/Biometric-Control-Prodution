@@ -541,6 +541,11 @@ class BiometricSDK:
 
         Devuelve True si el lector quedo abierto. No toca procesos ni
         servicios del sistema: todo el SDK corre in-process via DLLs.
+
+        Tras el dpfpdd_exit()/init() el lector USB necesita un momento para
+        re-enumerarse en el sistema, por lo que se reintenta la apertura
+        con un breve delay entre intentos en lugar de fallar al primer
+        intento.
         """
         if not self.dpfpdd:
             log.warning("reiniciar_lector: dpfpdd.dll no cargada.")
@@ -550,9 +555,19 @@ class BiometricSDK:
         # Forzar re-log de la enumeracion y re-diagnostico si sigue ausente.
         self._firma_lectores = None
         self._diag_mostrado = False
-        ok = self.abrir_lector()
-        log.info("reiniciar_lector -> %s", "OK" if ok else "sin lector")
-        return ok
+        for intento in range(3):
+            ok = self.abrir_lector()
+            if ok:
+                log.info("reiniciar_lector -> OK (intento %d)", intento + 1)
+                return True
+            if intento < 2:
+                log.warning(
+                    "reiniciar_lector: intento %d fallo, reintentando en 1 s...",
+                    intento + 1,
+                )
+                time.sleep(1)
+        log.info("reiniciar_lector -> sin lector tras 3 intentos")
+        return False
 
     def abrir_lector(self):
         """Abre el primer lector DIGITALPERSONA detectado. Devuelve True/False.
@@ -873,17 +888,18 @@ class BiometricSDK:
         return resultados[0] if resultados else None
 
     def cerrar(self):
+        # Cierra el handle del lector si estaba abierto. No llama
+        # dpfpdd_exit(): al salir la app el proceso muere y Windows descarga
+        # las DLLs solas; el exit() desinicializa todo el SDK y deja el
+        # recurso USB en estado sucio, obligando a desconectar/reconectar
+        # el lector al volver a encender. dpfpdd_exit() se reserva para
+        # reiniciar_lector(), donde realmente se necesita reiniciar el SDK.
         if self.h_reader and self.dpfpdd:
             try:
                 self.dpfpdd.dpfpdd_close(self.h_reader)
             except Exception:
-                pass
+                log.warning("dpfpdd_close fallo al cerrar lector", exc_info=True)
             self.h_reader = None
-        if self.dpfpdd:
-            try:
-                self.dpfpdd.dpfpdd_exit()
-            except Exception:
-                pass
 
 
 _SDK_UNICA = None

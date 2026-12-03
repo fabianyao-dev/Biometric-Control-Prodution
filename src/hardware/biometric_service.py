@@ -257,4 +257,5 @@ class BiometricService:
         return filas[idx][0], filas[idx][1]
 
     def cerrar(self):
-        self.sdk.cerrar()
+        with self._lock_lector:
+            self.sdk.cerrar()
