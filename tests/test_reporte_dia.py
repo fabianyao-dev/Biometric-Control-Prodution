@@ -40,9 +40,9 @@ def test_el_corte_de_luz_no_cuenta(causa):
     assert not _cuenta_como_paro(causa)
 
 
-def test_la_espera_no_cuenta():
-    """La espera de trabajo tampoco: tiempo ocioso, no paro de maquina."""
-    assert not _cuenta_como_paro("Esperando trabajo")
+def test_la_espera_si_cuenta_como_paro():
+    """La espera de trabajo SÍ cuenta: es paro real de maquina, no ocio."""
+    assert _cuenta_como_paro("Esperando trabajo")
 
 
 @pytest.mark.parametrize("causa", ["Mantenimiento", "Falta de material",
@@ -56,9 +56,9 @@ def test_un_paro_normal_si_cuenta(causa):
 
 
 def test_ambas_causas_no_productivas_estan_cubiertas():
-    """Guardia: las dos excepciones del modulo son las que se documentan."""
+    """Guardia: las excepciones del modulo son las que se documentan."""
     assert set(CAUSAS_NO_PRODUCTIVAS) == {
-        "esperando trabajo", "computadora apagada"}
+        "computadora apagada", "baño", "comida"}
 
 
 # ---------------------------------------------------------------------------
@@ -133,23 +133,28 @@ def test_el_corte_de_luz_aparece_pero_no_suma(db, tmp_path):
             "las stats informan el detalle, no el agregado")
 
         # Sesiones: la columna Paros es el conteo de paros PRODUCTIVOS.
+        # Cuentan mantenimiento y espera de trabajo (ahora cuenta); no el
+        # corte de luz.
         sesiones = _filas(wb["Sesiones"], None)
         assert len(sesiones) == 1
-        assert sesiones[0]["Paros"] == 1, (
-            "la columna Paros de Sesiones no debe contar el corte de luz")
+        assert sesiones[0]["Paros"] == 2, (
+            "la columna Paros de Sesiones cuenta la espera y el paro de maquina, "
+            "no el corte de luz")
 
-        # Cruces: ninguna causa no productiva puede aparecer.
+        # Cruces: el corte de luz no aparece (no productivo); la espera de
+        # trabajo SÍ aparece porque ahora cuenta como paro de maquina.
         ws_cru = wb["Cruces"]
         celdas = [c.value for fila_ in ws_cru.iter_rows() for c in fila_]
         assert "Computadora apagada" not in celdas, (
             "el corte de luz no debe aparecer en los cruces")
-        assert "Esperando trabajo" not in celdas, (
-            "la espera tampoco debe aparecer en los cruces")
+        assert "Esperando trabajo" in celdas, (
+            "la espera de trabajo cuenta, debe aparecer en los cruces")
         # Y el paro de maquina si, con su operador y su zona en el cruce.
         assert "mantenimiento" in celdas
         assert "Raul Hernandez" in celdas
 
-        # Resumen: las formulas deben excluir AMBAS causas.
+        # Resumen: las formulas deben excluir baño, comida y corte de luz.
+        # La espera de trabajo SÍ cuenta como paro, así que NO se excluye.
         ws_res = wb["Resumen"]
         formulas = {
             ws_res.cell(row=r, column=1).value: ws_res.cell(row=r, column=2).value
@@ -157,8 +162,10 @@ def test_el_corte_de_luz_aparece_pero_no_suma(db, tmp_path):
         }
         for etiqueta in ("Min paro", "Nº paros"):
             f = formulas[etiqueta]
-            assert "Esperando trabajo" in f and "Computadora apagada" in f, (
-                f"la formula de '{etiqueta}' debe excluir las dos causas: {f}")
+            assert "baño" in f and "comida" in f and "Computadora apagada" in f, (
+                f"la formula de '{etiqueta}' debe excluir baño, comida y corte de luz: {f}")
+            assert "Esperando trabajo" not in f, (
+                f"la espera de trabajo cuenta como paro, no debe excluirse: {f}")
     finally:
         wb.close()
 

@@ -84,7 +84,7 @@ def _crear_escenario(database):
     op_b = _crear_operador(database, "Operador B")
 
     causa_mat = _insertar_causa(database, "Falta de material")  # productivo
-    causa_esp = _insertar_causa(database, "Esperando trabajo")  # NO productivo
+    causa_esp = _insertar_causa(database, "Esperando trabajo")  # SÍ productivo
     zona = _insertar_zona(database, "Zona 1")
 
     # Rango A: 2026-10-01 y 2026-10-02 (dos sesiones, una por dia)
@@ -96,7 +96,7 @@ def _crear_escenario(database):
     )
     # Paro productivo en s1 (Falta de material, 30 min)
     _insertar_paro(database, s1, "2026-10-01 09:00:00", "2026-10-01 09:30:00", causa_mat, zona)
-    # Paro NO productivo en s2 (Esperando trabajo, 20 min) -> no cuenta
+    # Paro productivo en s2 (Esperando trabajo, 20 min) -> SÍ cuenta
     _insertar_paro(database, s2, "2026-10-02 10:00:00", "2026-10-02 10:20:00", causa_esp, zona)
 
     # Rango B: 2026-10-08 y 2026-10-09 (una sesion)

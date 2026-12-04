@@ -88,13 +88,16 @@ CAUSAS_OCULTAS_EN_SELECTOR = (
 )
 
 # Causas que NO son paros de PRODUCCION: el reporte las lista una fila en la
-# hoja Paros, pero no las suma a minutos/paros de maquina (contaminarian
-# disponibilidad, duraciones y cruces). "Esperando trabajo" es el tiempo
-# ocioso entre trabajos; "Computadora apagada" es el corte de luz que cierra
+# hoja Paros (quedan visibles, pedio el operador "que si aparezca"), pero NO
+# las suma a minutos/paros de maquina ni a la disponibilidad (contaminarian
+# el total del turno). "Computadora apagada" es el corte de luz que cierra
 # el reinicio (omision del operador al apagar sin cerrar sesion, no una
-# falla de la maquina). Se guardan en minusculas sin espacios: es como las
-# consulta el SQL.
-CAUSAS_NO_PRODUCTIVAS = ("esperando trabajo", "computadora apagada")
+# falla de la maquina). "Baño" y "comida" son paros personales del operador:
+# descansan, pero no paran la maquina, así que no restan disponibilidad al
+# turno. "Esperando trabajo" SÍ cuenta: es paro real de maquina y resta
+# disponibilidad. Se guardan en minusculas sin espacios: es como las consulta
+# el SQL.
+CAUSAS_NO_PRODUCTIVAS = ("computadora apagada", "baño", "comida")
 
 # Zonas de la maquina (croquis del punto 7). Se siembran en la tabla
 # `zonas_maquina` (soft-delete) con su posicion de orden e icono por defecto.

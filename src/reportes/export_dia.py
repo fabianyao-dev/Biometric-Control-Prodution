@@ -31,21 +31,25 @@ SIN_TRABAJO = "—sin trabajo—"
 
 # Causas que NO son paros de produccion: se listan en la hoja Paros pero NO
 # suman a Nº paros, Min paro, Disponibilidad ni a los cruces.
-#   - "Esperando trabajo": tiempo ocioso entre trabajos (no lleva folio).
 #   - "Computadora apagada": corte de luz que el reinicio cierra. Es una
 #     omision del operador al apagar sin cerrar sesion, no una falla de la
 #     maquina, asi que no debe restarle disponibilidad al turno.
+#   - "Baño" y "comida": paros personales del operador, descansan pero no
+#     paran la maquina, así que no restan disponibilidad al turno.
+# "Esperando trabajo" SÍ cuenta: es paro real de maquina y resta disponibilidad.
 # En minusculas sin espacios: es como las compara la BD.
-CAUSAS_NO_PRODUCTIVAS = ("esperando trabajo", "computadora apagada")
+CAUSAS_NO_PRODUCTIVAS = ("computadora apagada", "baño", "comida")
 
 
 def _cuenta_como_paro(causa) -> bool:
     """True si el paro debe sumarse a los agregados de produccion.
 
-    Inverso de `CAUSAS_NO_PRODUCTIVAS`: la espera de trabajo y el corte de luz
-    se muestran en la hoja Paros (quedan registrados) pero quedan fuera de
-    Nº/min derivados (segmento, Resumen, Cruces). Un paro sin causa SI cuenta:
-    no sabemos que fue y esconderlo seria peor que medirlo de mas.
+    Inverso de `CAUSAS_NO_PRODUCTIVAS`: computadora apagada, baño y comida se
+    muestran en la hoja Paros (quedan registrados, pedio el operador "que si
+    aparezca") pero quedan fuera de Nº/min derivados (segmento, Resumen,
+    Cruces). La espera de trabajo SÍ cuenta: es paro real de maquina. Un paro
+    sin causa SI cuenta: no sabemos que fue y esconderlo seria peor que
+    medirlo de mas.
     """
     return str(causa or "").strip().lower() not in CAUSAS_NO_PRODUCTIVAS
 
@@ -317,23 +321,29 @@ def exportar_dia(fecha: str, ruta_destino: str):
     kpis = [
         ("Sesiones", "=COUNTA(Sesiones!A2:A1048576)"),
         ("Cortes totales", "=SUM(Sesiones!E2:E1048576)"),
-        ("Min producción", "=SUM(Sesiones!G2:G1048576)"),
-        # Paro = todo MENOS las causas no productivas (`CAUSAS_NO_PRODUCTIVAS`):
-        # la espera de trabajo (ociosa, sin folio) y el corte de luz. El corte
-        # de luz es una omision del operador al apagar sin cerrar sesion, no
-        # una falla de la maquina: restarle disponibilidad al turno seri
-        # penalizar al operador por algo que no controla. Se excluye con un
-        # criterio por causa sobre la misma columna.
+        ("Min turno", "=SUM(Sesiones!G2:G1048576)"),
+        # Min paro = todo MENOS las causas no productivas (`CAUSAS_NO_PRODUCTIVAS`):
+        # computadora apagada (corte de luz, omision del operador) y baño/comida
+        # (paros personales, descansan pero no paran la maquina). La espera de
+        # trabajo SÍ cuenta: es paro real de maquina. Se excluye con un criterio
+        # por causa sobre la misma columna.
         ("Min paro",
-         "=SUMIFS(Paros!I2:I1048576,Paros!E2:E1048576,"
-         "\"<>Esperando trabajo\",Paros!E2:E1048576,"
+         "=SUMIFS(Paros!I2:I1048576,Paros!E2:E1048576,\"<>baño\","
+         "Paros!E2:E1048576,\"<>comida\",Paros!E2:E1048576,"
          "\"<>Computadora apagada\")"),
-        ("Disponibilidad", "=IF(B4=0,0,1-B5/B4)"),
+        # Tiempo efectivo de corte: minutos en que la maquina estuvo cortando
+        # (turno menos paro productivo).
+        ("Min produccion", "=B4-B5"),
+        ("Disponibilidad", "=IF(B4=0,0,B6/B4)"),
         ("Nº paros",
-         "=COUNTIFS(Paros!A2:A1048576,\"<>\",Paros!E2:E1048576,"
-         "\"<>Esperando trabajo\",Paros!E2:E1048576,"
+         "=COUNTIFS(Paros!A2:A1048576,\"<>\",Paros!E2:E1048576,\"<>baño\","
+         "Paros!E2:E1048576,\"<>comida\",Paros!E2:E1048576,"
          "\"<>Computadora apagada\")"),
         ("Segmentos folio×sesión", "=COUNTA(Trabajos!A2:A1048576)"),
+        # Mismo resumen expresado en horas.
+        ("Hrs turno", "=B4/60"),
+        ("Hrs paro", "=B5/60"),
+        ("Hrs produccion", "=B6/60"),
         # Informativas (NO entran en disponibilidad ni en el cruce): lo que se
         # salio de los agregados se reporta aparte, no se esconde.
         ("Nº esperas",
@@ -349,7 +359,7 @@ def exportar_dia(fecha: str, ruta_destino: str):
     for i, (etiqueta, formula) in enumerate(kpis, start=2):
         ws_res.cell(row=i, column=1, value=etiqueta)
         ws_res.cell(row=i, column=2, value=formula)
-    ws_res["B6"].number_format = "0.0%"
+    ws_res["B7"].number_format = "0.0%"
     for r in range(2, 2 + len(kpis)):
         ws_res.cell(row=r, column=1).font = Font(bold=True)
     top = sorted(por_causa.items(), key=lambda kv: kv[1]["min"], reverse=True)[:5]
@@ -771,18 +781,25 @@ def _hoja_resumen_comparativo(wb, res_a, res_b, etiqueta_a, etiqueta_b,
         """Lista de (etiqueta, valor numerico) de un rango."""
         sesiones = len(datos["sesiones"])
         cortes = sum(f[4] for f in datos["sesiones"])
-        min_prod = sum(f[6] for f in datos["sesiones"])
+        min_turno = sum(f[6] for f in datos["sesiones"])
         min_paro = sum(v["min_paro"] for v in datos["por_operador"].values())
         n_paros = sum(v["paros"] for v in datos["por_operador"].values())
-        disp = (1 - min_paro / min_prod) if min_prod else 0
+        # Tiempo efectivo de corte: minutos en que la maquina estuvo cortando
+        # (turno menos paro productivo).
+        min_produccion = min_turno - min_paro
+        disp = (min_produccion / min_turno) if min_turno else 0
         return [
             ("Sesiones", sesiones),
             ("Cortes totales", cortes),
-            ("Min producción", round(min_prod, 1)),
+            ("Min turno", round(min_turno, 1)),
             ("Min paro", round(min_paro, 1)),
+            ("Min produccion", round(min_produccion, 1)),
             ("Disponibilidad", round(disp, 4)),
             ("Nº paros", n_paros),
             ("Segmentos folio×sesión", len(datos["trabajos"])),
+            ("Hrs turno", round(min_turno / 60, 2)),
+            ("Hrs paro", round(min_paro / 60, 2)),
+            ("Hrs produccion", round(min_produccion / 60, 2)),
         ]
 
     ka, kb = kpis(res_a), kpis(res_b)

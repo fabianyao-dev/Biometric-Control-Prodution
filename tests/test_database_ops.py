@@ -793,7 +793,8 @@ def test_corte_de_luz_no_cuenta_como_paro_de_produccion(db):
 def test_espera_tampoco_cuenta_y_el_sin_causa_si(db):
     """Los tres casos del filtro `CAUSAS_NO_PRODUCTIVAS` en una sola sesion.
 
-    - espera y corte de luz: NO cuentan (no son paros de la maquina);
+    - espera de trabajo: SÍ cuenta (paro real de maquina).
+    - corte de luz: NO cuenta (omision del operador).
     - paro sin causa: SI cuenta. No sabemos que fue y esconderlo seria peor
       que medirlo de mas.
     """
@@ -814,8 +815,8 @@ def test_espera_tampoco_cuenta_y_el_sin_causa_si(db):
     database.cerrar_sesion(sesion_id, 10)
 
     sesiones = database.listar_sesiones_por_fecha(database.ahora_local()[:10])
-    assert sesiones[0]["num_paros"] == 1, (
-        "solo el paro sin causa cuenta: los otros dos no son paros utiles"
+    assert sesiones[0]["num_paros"] == 2, (
+        "cuentan la espera de trabajo y el paro sin causa; el corte de luz no"
     )
 
 
