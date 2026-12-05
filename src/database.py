@@ -2257,6 +2257,87 @@ def resumen_dia(fecha: str):
     return filas
 
 
+def rendimiento_por_parte(fecha_inicio: str, fecha_fin: str):
+    """Estimado de piezas/hora por numero de parte en un rango de fechas.
+
+    Excluye el tiempo de paros productivos del denominador (mismo criterio
+    que `CAUSAS_NO_PRODUCTIVAS`: no cuentan computadora apagada, baño, comida;
+    la espera de trabajo SÍ cuenta como paro de maquina). El numerador son las
+    piezas detectadas por la maquina (`cantidad_sesion`); los segmentos con 0
+    detectados (puro tiempo de paro, sin produccion) se descartan para no
+    distorsionar el analisis.
+
+    Devuelve lista de dicts ordenada por num_part, cada uno con:
+      num_part, detectados, minutos_efectivos, horas_efectivas, piezas_por_hora
+    """
+    def _parse_ts(valor):
+        if not valor:
+            return None
+        try:
+            return datetime.strptime(str(valor), "%Y-%m-%d %H:%M:%S")
+        except (ValueError, TypeError):
+            return None
+
+    def _es_paro_productivo(causa) -> bool:
+        return str(causa or "").strip().lower() not in CAUSAS_NO_PRODUCTIVAS
+
+    ahora = datetime.now()
+    sesiones = listar_sesiones_en_rango(fecha_inicio, fecha_fin)
+
+    acumulado = {}  # num_part -> {"detectados": int, "min_efectivo": float}
+
+    for s in sesiones:
+        sid = s["id"]
+        for t in listar_trabajos_de_sesion(sid):
+            num_part = t.get("num_part") or ""
+            det = t.get("cantidad_sesion") or 0
+            # Folios con puro tiempo de paro (sin detectados) no cuentan.
+            if det <= 0:
+                continue
+
+            ini = _parse_ts(t.get("fecha_inicio"))
+            fin_str = t.get("fecha_fin")
+            fin = _parse_ts(fin_str) if fin_str else None
+            if ini is None:
+                continue
+            if fin is None:
+                fin = ahora
+
+            dur_min = (fin - ini).total_seconds() / 60.0
+
+            # Paros productivos del segmento (mismo criterio que el reporte).
+            min_paro = 0.0
+            for p in paros_de_segmento(sid, t.get("fecha_inicio"), fin_str):
+                if _es_paro_productivo(p.get("descripcion")):
+                    dur = p.get("duracion_min")
+                    if dur is not None:
+                        min_paro += dur
+
+            min_efectivo = dur_min - min_paro
+            if min_efectivo <= 0:
+                continue
+
+            if num_part not in acumulado:
+                acumulado[num_part] = {"detectados": 0, "min_efectivo": 0.0}
+            acumulado[num_part]["detectados"] += det
+            acumulado[num_part]["min_efectivo"] += min_efectivo
+
+    resultado = []
+    for num_part, datos in acumulado.items():
+        horas = datos["min_efectivo"] / 60.0
+        pph = datos["detectados"] / horas if horas > 0 else 0.0
+        resultado.append({
+            "num_part": num_part,
+            "detectados": datos["detectados"],
+            "minutos_efectivos": round(datos["min_efectivo"], 1),
+            "horas_efectivas": round(horas, 2),
+            "piezas_por_hora": round(pph, 2),
+        })
+
+    resultado.sort(key=lambda x: x["num_part"])
+    return resultado
+
+
 if __name__ == "__main__":
     init_db()
     print("Base de datos inicializada con esquema relacional.")

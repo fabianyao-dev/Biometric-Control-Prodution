@@ -9,6 +9,8 @@ que se estiran.
 """
 
 import logging
+
+import qtawesome as qta
 from PySide6.QtCore import QDate, QStandardPaths, Qt
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -22,6 +24,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QLineEdit,
     QMessageBox,
     QPushButton,
     QRadioButton,
@@ -31,14 +34,13 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-import qtawesome as qta
-
 from src.database import (
     listar_sesiones,
     listar_trabajos_de_sesion,
     obtener_paros_de_sesion,
 )
 from src.reportes.export_dia import exportar_dia, exportar_rango_comparativo
+from src.reportes.export_rendimiento import exportar_rendimiento
 
 log = logging.getLogger(__name__)
 
@@ -72,6 +74,15 @@ class SessionsView(QWidget):
         self.btn_exportar.clicked.connect(self._exportar)
         self.btn_exportar.raise_()
         self._posicionar_export()
+
+        self.btn_exportar_rendimiento = QPushButton("Exportar rendimiento", self)
+        self.btn_exportar_rendimiento.setObjectName("Success")
+        self.btn_exportar_rendimiento.setIcon(
+            qta.icon("mdi6.chart-bar", color="white")
+        )
+        self.btn_exportar_rendimiento.clicked.connect(self._exportar_rendimiento)
+        self.btn_exportar_rendimiento.raise_()
+        self._posicionar_export_rendimiento()
 
         subtitulo = QLabel("Selecciona una sesion para ver sus paros:", self)
         subtitulo.setObjectName("EstadoInfo")
@@ -140,6 +151,7 @@ class SessionsView(QWidget):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self._posicionar_export()
+        self._posicionar_export_rendimiento()
 
     def _posicionar_export(self):
         """Boton Exportar flotante: alineado a la derecha del titulo sin
@@ -151,6 +163,18 @@ class SessionsView(QWidget):
         hint = btn.sizeHint()
         x = self.width() - hint.width() - 16
         y = titulo.y() + max(0, (titulo.height() - hint.height()) // 2)
+        btn.setGeometry(x, y, hint.width(), hint.height())
+
+    def _posicionar_export_rendimiento(self):
+        """Boton Exportar rendimiento flotante, a la izquierda del boton
+        Exportar."""
+        btn = getattr(self, "btn_exportar_rendimiento", None)
+        btn_exp = getattr(self, "btn_exportar", None)
+        if btn is None or btn_exp is None:
+            return
+        hint = btn.sizeHint()
+        x = btn_exp.x() - hint.width() - 8
+        y = btn_exp.y()
         btn.setGeometry(x, y, hint.width(), hint.height())
 
     @staticmethod
@@ -520,3 +544,110 @@ class SessionsView(QWidget):
             log.info("Export día %s sin generar: %s", fecha, mensaje)
         else:
             log.info("Export día %s guardado en %s", fecha, ruta)
+
+    # ------------------------------------------------------------------
+    # Export: rendimiento por parte en un rango de fechas
+    # ------------------------------------------------------------------
+
+    def _pedir_rango_rendimiento(self):
+        """Dialogo de un rango de fechas para el export de rendimiento.
+
+        Devuelve dict con inicio, fin, o None si cancela.
+        """
+        dialogo = QDialog(self)
+        dialogo.setWindowTitle("Exportar rendimiento")
+        lay = QVBoxLayout(dialogo)
+        lay.addWidget(
+            QLabel("Selecciona el rango de fechas para el rendimiento:", dialogo)
+        )
+
+        grid = QGridLayout()
+        hoy = QDate.currentDate()
+        hace_siete_dias = hoy.addDays(-7)
+
+        ini = QDateEdit(dialogo)
+        ini.setCalendarPopup(True)
+        ini.setDate(hace_siete_dias)
+        fin = QDateEdit(dialogo)
+        fin.setCalendarPopup(True)
+        fin.setDate(hoy)
+
+        grid.addWidget(QLabel("Desde:"), 0, 0)
+        grid.addWidget(ini, 0, 1)
+        grid.addWidget(QLabel("Hasta:"), 1, 0)
+        grid.addWidget(fin, 1, 1)
+        lay.addLayout(grid)
+
+        fila = QHBoxLayout()
+        fila.addStretch(1)
+        btn_ok = QPushButton("Aceptar", dialogo)
+        btn_ok.setObjectName("Success")
+        btn_ok.clicked.connect(dialogo.accept)
+        btn_no = QPushButton("Cancelar", dialogo)
+        btn_no.clicked.connect(dialogo.reject)
+        fila.addWidget(btn_ok)
+        fila.addWidget(btn_no)
+        lay.addLayout(fila)
+
+        if dialogo.exec() != QDialog.Accepted:
+            return None
+
+        def qdate_fecha(qd):
+            return qd.toString("yyyy-MM-dd")
+
+        return {"inicio": qdate_fecha(ini.date()), "fin": qdate_fecha(fin.date())}
+
+    def _exportar_rendimiento(self):
+        from src import config
+
+        datos = self._pedir_rango_rendimiento()
+        if not datos:
+            return
+
+        base = config.leer_config("export_dir", "") or ""
+        import os
+
+        if not base or not os.path.isdir(base):
+            base = QStandardPaths.writableLocation(
+                QStandardPaths.DocumentsLocation
+            ) or ""
+
+        destino_ini = (
+            os.path.join(
+                base,
+                f"Rendimiento_{datos['inicio']}_al_{datos['fin']}.xlsx",
+            )
+            if base
+            else f"Rendimiento_{datos['inicio']}_al_{datos['fin']}.xlsx"
+        )
+        ruta, _ = QFileDialog.getSaveFileName(
+            self,
+            "Exportar rendimiento a Excel",
+            destino_ini,
+            "Excel (*.xlsx)",
+        )
+        if not ruta:
+            return
+
+        ok, mensaje, _stats = exportar_rendimiento(
+            datos["inicio"],
+            datos["fin"],
+            ruta,
+        )
+        if ok:
+            try:
+                config.guardar_config("export_dir", os.path.dirname(ruta))
+            except Exception:  # noqa: BLE001 - no debe opacar el exito
+                log.warning("No se pudo guardar export_dir", exc_info=True)
+        caja = QMessageBox(self)
+        caja.setWindowTitle("Exportar rendimiento" if ok else "Sin datos")
+        caja.setText(mensaje)
+        caja.setIcon(
+            QMessageBox.Information if ok else QMessageBox.Warning
+        )
+        caja.addButton("Aceptar", QMessageBox.AcceptRole)
+        caja.exec()
+        if not ok:
+            log.info("Export rendimiento sin generar: %s", mensaje)
+        else:
+            log.info("Export rendimiento guardado en %s", ruta)
