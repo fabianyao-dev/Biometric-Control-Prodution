@@ -281,8 +281,9 @@ def test_un_paro_de_maquina_en_el_mismo_lugar_si_cuenta(db, tmp_path):
     wb = load_workbook(ruta)
     try:
         trabajos = _filas(wb["Trabajos"], None)
+        assert len(trabajos) == 1
         assert trabajos[0]["Nº paros"] == 1, (
-            "un paro de maquina dentro del segmento debe contar")
+            "un paro de maquina vinculado al folio dentro del segmento debe contar")
     finally:
         wb.close()
 

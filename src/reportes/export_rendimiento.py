@@ -97,9 +97,9 @@ def exportar_rendimiento(fecha_inicio: str, fecha_fin: str, ruta_destino: str):
             celda = ws.cell(row=r, column=c, value=valor)
             celda.border = borde
             if c >= 3:
-                celda.number_format = "0.0"
+                celda.number_format = "0.000"
             if c == 5:
-                celda.number_format = "0.00"
+                celda.number_format = "0.000"
 
     # Totales al final
     total_det = sum(d["detectados"] for d in datos)
@@ -108,19 +108,19 @@ def exportar_rendimiento(fecha_inicio: str, fecha_fin: str, ruta_destino: str):
     total_pph = total_det / total_hrs if total_hrs > 0 else 0.0
 
     fila_tot = len(datos) + 2
-    totales = ["TOTAL", total_det, round(total_min, 1), round(total_hrs, 2),
-               round(total_pph, 2)]
+    totales = ["TOTAL", total_det, round(total_min, 3), round(total_hrs, 3),
+               round(total_pph, 3)]
     for c, valor in enumerate(totales, start=1):
         celda = ws.cell(row=fila_tot, column=c, value=valor)
         celda.fill = fill
         celda.font = font
         celda.border = borde
         if c == 3:
-            celda.number_format = "0.0"
+            celda.number_format = "0.000"
         if c == 4:
-            celda.number_format = "0.0"
+            celda.number_format = "0.000"
         if c == 5:
-            celda.number_format = "0.00"
+            celda.number_format = "0.000"
 
     ws.auto_filter.ref = f"A1:E{len(datos) + 1}"
 
@@ -128,9 +128,9 @@ def exportar_rendimiento(fecha_inicio: str, fecha_fin: str, ruta_destino: str):
     stats = {
         "partes": len(datos),
         "total_detectados": total_det,
-        "total_minutos_efectivos": round(total_min, 1),
-        "total_horas_efectivas": round(total_hrs, 2),
-        "total_piezas_por_hora": round(total_pph, 2),
+        "total_minutos_efectivos": round(total_min, 3),
+        "total_horas_efectivas": round(total_hrs, 3),
+        "total_piezas_por_hora": round(total_pph, 3),
     }
     return True, (
         f"Rendimiento exportado: {len(datos)} parte(s), "

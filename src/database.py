@@ -1881,7 +1881,7 @@ def paros_de_segmento(sesion_id: int, inicio: str, fin: str | None = None):
                     from datetime import datetime as _dt
                     _ini = _dt.strptime(p["inicio_paro"], "%Y-%m-%d %H:%M:%S")
                     _fin = _dt.strptime(p["fin_paro"], "%Y-%m-%d %H:%M:%S")
-                    dur = round((_fin - _ini).total_seconds() / 60.0, 1)
+                    dur = round((_fin - _ini).total_seconds() / 60.0, 3)
                 except (ValueError, TypeError):
                     dur = None
             d = dict(p)
@@ -2167,7 +2167,7 @@ def listar_sesiones_por_fecha(fecha: str):
         "SELECT s.id, o.nombre, s.fecha_inicio, s.fecha_fin, s.total_cortes, "
         "       s.estado, "
         "       ROUND(COALESCE((julianday(s.fecha_fin)-julianday(s.fecha_inicio))*1440, "
-        "                      (julianday(?)-julianday(s.fecha_inicio))*1440), 1) "
+        "                      (julianday(?)-julianday(s.fecha_inicio))*1440), 3) "
         "       AS minutos, "
         "       (SELECT COUNT(*) FROM paros_produccion p "
         "        WHERE p.sesion_id=s.id AND " + _SQL_EXCLUYE_NO_PRODUCTIVAS + ") "
@@ -2190,7 +2190,7 @@ def listar_sesiones():
         "SELECT s.id, o.nombre, s.fecha_inicio, s.fecha_fin, s.total_cortes, "
         "       s.estado, "
         "       ROUND(COALESCE((julianday(s.fecha_fin)-julianday(s.fecha_inicio))*1440, "
-        "                      (julianday(?)-julianday(s.fecha_inicio))*1440), 1) "
+        "                      (julianday(?)-julianday(s.fecha_inicio))*1440), 3) "
         "       AS minutos, "
         "       (SELECT COUNT(*) FROM paros_produccion p WHERE p.sesion_id=s.id) "
         "       AS num_paros "
@@ -2218,7 +2218,7 @@ def listar_sesiones_en_rango(fecha_inicio: str, fecha_fin: str):
         "SELECT s.id, o.nombre, s.fecha_inicio, s.fecha_fin, s.total_cortes, "
         "       s.estado, "
         "       ROUND(COALESCE((julianday(s.fecha_fin)-julianday(s.fecha_inicio))*1440, "
-        "                      (julianday(?)-julianday(s.fecha_inicio))*1440), 1) "
+        "                      (julianday(?)-julianday(s.fecha_inicio))*1440), 3) "
         "       AS minutos, "
         "       (SELECT COUNT(*) FROM paros_produccion p "
         "        WHERE p.sesion_id=s.id AND " + _SQL_EXCLUYE_NO_PRODUCTIVAS + ") "
@@ -2289,14 +2289,14 @@ def rendimiento_por_parte(fecha_inicio: str, fecha_fin: str):
     for s in sesiones:
         sid = s["id"]
         for t in listar_trabajos_de_sesion(sid):
-            num_part = t.get("num_part") or ""
-            det = t.get("cantidad_sesion") or 0
+            num_part = t["num_part"] or ""
+            det = t["cantidad_sesion"] or 0
             # Folios con puro tiempo de paro (sin detectados) no cuentan.
             if det <= 0:
                 continue
 
-            ini = _parse_ts(t.get("fecha_inicio"))
-            fin_str = t.get("fecha_fin")
+            ini = _parse_ts(t["fecha_inicio"])
+            fin_str = t["fecha_fin"]
             fin = _parse_ts(fin_str) if fin_str else None
             if ini is None:
                 continue
@@ -2305,13 +2305,32 @@ def rendimiento_por_parte(fecha_inicio: str, fecha_fin: str):
 
             dur_min = (fin - ini).total_seconds() / 60.0
 
-            # Paros productivos del segmento (mismo criterio que el reporte).
+            # Paros productivos del segmento: se resta solo la interseccion
+            # real entre el paro y el segmento (no la duracion completa del
+            # paro, que puede empezar antes o terminar despues del segmento).
+            # `paros_de_segmento` no filtra por solapamiento en SQL, así que
+            # se filtra y se calcula la interseccion en Python.
             min_paro = 0.0
-            for p in paros_de_segmento(sid, t.get("fecha_inicio"), fin_str):
-                if _es_paro_productivo(p.get("descripcion")):
-                    dur = p.get("duracion_min")
-                    if dur is not None:
-                        min_paro += dur
+            for p in paros_de_segmento(sid, t["fecha_inicio"], fin_str):
+                if not _es_paro_productivo(p["descripcion"]):
+                    continue
+                p_ini = _parse_ts(p["inicio_paro"])
+                p_fin_str = p["fin_paro"]
+                p_fin = _parse_ts(p_fin_str) if p_fin_str else None
+                if p_ini is None:
+                    continue
+                # El paro solapa el segmento si empieza antes del fin del
+                # segmento y termina (o sigue abierto) despues del inicio.
+                if p_ini >= fin:
+                    continue
+                if p_fin is not None and p_fin <= ini:
+                    continue
+                # Interseccion: [max(ini, p_ini), min(fin, p_fin)]
+                inter_ini = max(ini, p_ini)
+                inter_fin = min(fin, p_fin) if p_fin is not None else fin
+                if inter_fin <= inter_ini:
+                    continue
+                min_paro += (inter_fin - inter_ini).total_seconds() / 60.0
 
             min_efectivo = dur_min - min_paro
             if min_efectivo <= 0:
@@ -2329,9 +2348,9 @@ def rendimiento_por_parte(fecha_inicio: str, fecha_fin: str):
         resultado.append({
             "num_part": num_part,
             "detectados": datos["detectados"],
-            "minutos_efectivos": round(datos["min_efectivo"], 1),
-            "horas_efectivas": round(horas, 2),
-            "piezas_por_hora": round(pph, 2),
+            "minutos_efectivos": round(datos["min_efectivo"], 3),
+            "horas_efectivas": round(horas, 3),
+            "piezas_por_hora": round(pph, 3),
         })
 
     resultado.sort(key=lambda x: x["num_part"])

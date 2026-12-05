@@ -78,7 +78,7 @@ def _min_entre(inicio, fin):
     dt_fin = _parse_ts(fin)
     if dt_ini is None or dt_fin is None:
         return None
-    return round((dt_fin - dt_ini).total_seconds() / 60.0, 1)
+    return round((dt_fin - dt_ini).total_seconds() / 60.0, 3)
 
 
 def _tabla(ws, ref, nombre, filas):
@@ -141,7 +141,6 @@ def exportar_dia(fecha: str, ruta_destino: str):
         listar_sesiones_por_fecha,
         listar_trabajos_de_sesion,
         obtener_paros_de_sesion,
-        paros_de_segmento,
     )
 
     sesiones = listar_sesiones_por_fecha(fecha)
@@ -243,30 +242,113 @@ def exportar_dia(fecha: str, ruta_destino: str):
                 meta, det_seg, conf_seg, det_seg - conf_seg,
                 avance, seg_ini, seg_fin or "En curso",
                 modalidad_txt, estado_seg,
-                0, 0.0,
+                0, 0.0, 0.0,
             ])
             key = (t["folio"], t["num_part"] or "")
             agg = por_folio.setdefault(
                 key, {"cortado": 0, "conf": 0})
             agg["cortado"] += t["cantidad_sesion"] or 0
             agg["conf"] += conf_seg
-        # Paros del segmento desde BD (uno solo por paro, solo los
-        # productivos): el primero que lo solapa en orden cronologico se lo
-        # queda.
-        vistos = set()
-        base_filas = len(filas_trabajo) - len(trabajos)
-        for i in range(base_filas, len(filas_trabajo)):
-            f = filas_trabajo[i]
-            ini_seg = f[9]
-            fin_seg = None if f[10] == "En curso" else f[10]
-            for p in paros_de_segmento(sid, ini_seg, fin_seg):
-                if p["id"] in vistos or not _cuenta_como_paro(p["descripcion"]):
+
+            # Paros vinculados al folio de este trabajo: el rango del trabajo
+            # se extiende para abarcar todos los paros con folio vinculado
+            # (Primera pieza antes, esperas despues, etc.) y dentro de ese
+            # rango se restan solo los paros productivos para obtener el
+            # tiempo real de corte. Solo se consideran paros que tengan
+            # folio vinculado (misma FK de `trabajos.folio`); los paros sueltos
+            # (sin folio, ej. "Esperando trabajo" sin trabajo abierto) no
+            # extienden el rango ni restan tiempo de este trabajo.
+            folio = t["folio"]
+            paros_con_folio = []
+            if folio is not None:
+                from src.database import obtener_conexion
+                try:
+                    conn = obtener_conexion()
+                    filas_paros = conn.execute(
+                        "SELECT p.id, c.descripcion, p.inicio_paro, p.fin_paro "
+                        "FROM paros_produccion p "
+                        "LEFT JOIN causas_paro c ON c.id = p.causa_id "
+                        "WHERE p.sesion_id=? AND p.folio=? "
+                        "ORDER BY p.inicio_paro",
+                        (sid, folio),
+                    ).fetchall()
+                    conn.close()
+                    for pf in filas_paros:
+                        p_ini = _parse_ts(pf["inicio_paro"])
+                        p_fin_str = pf["fin_paro"]
+                        p_fin = _parse_ts(p_fin_str) if p_fin_str else None
+                        if p_ini is None:
+                            continue
+                        paros_con_folio.append({
+                            "id": pf["id"],
+                            "descripcion": pf["descripcion"],
+                            "inicio": p_ini,
+                            "fin": p_fin,
+                        })
+                except Exception:  # noqa: BLE001 - no debe romper el export
+                    log.warning(
+                        "No se pudieron leer paros del folio %s sesion %s",
+                        folio, sid, exc_info=True,
+                    )
+                    paros_con_folio = []
+
+            # Rango del segmento
+            f = filas_trabajo[-1]
+            ini_seg = _parse_ts(f[9])
+            fin_seg_str = f[10]
+            fin_seg = None if fin_seg_str == "En curso" else _parse_ts(fin_seg_str)
+            if ini_seg is None:
+                f[13] = 0
+                f[14] = 0.0
+                continue
+            if fin_seg is None:
+                fin_seg = datetime.now()
+
+            # Rango extendido: desde el inicio mas temprano hasta el fin mas
+            # tarde entre el segmento y los paros vinculados al folio.
+            ini_ext = ini_seg
+            fin_ext = fin_seg
+            for p in paros_con_folio:
+                if p["inicio"] < ini_ext:
+                    ini_ext = p["inicio"]
+                p_fin = p["fin"] if p["fin"] is not None else datetime.now()
+                if p_fin > fin_ext:
+                    fin_ext = p_fin
+
+            # Actualizar columnas Inicio/Fin con el rango extendido
+            f[9] = ini_ext.strftime("%Y-%m-%d %H:%M:%S")
+            f[10] = fin_ext.strftime("%Y-%m-%d %H:%M:%S")
+
+            # Tiempo total del rango extendido
+            total_ext_min = (fin_ext - ini_ext).total_seconds() / 60.0
+
+            # Tiempo de paro productivo (solo paros con folio vinculado).
+            # Se suma la duracion completa de cada paro productivo vinculado
+            # al folio, porque el rango extendido ya los abarca a todos.
+            # Un paro se cuenta si toca el segmento en cualquier punto
+            # (inclusive bordes: inicio == fin_segmento o fin == inicio_segmento).
+            min_paro_productivo = 0.0
+            n_paros_productivos = 0
+            for p in paros_con_folio:
+                if not _cuenta_como_paro(p["descripcion"]):
                     continue
-                vistos.add(p["id"])
-                f[13] += 1
-                if p["duracion_min"] is not None:
-                    f[14] += p["duracion_min"]
-            f[14] = round(f[14], 1)
+                p_ini = p["inicio"]
+                p_fin = p["fin"] if p["fin"] is not None else datetime.now()
+                if p_ini > fin_seg:
+                    continue
+                if p_fin is not None and p_fin < ini_seg:
+                    continue
+                dur = (p_fin - p_ini).total_seconds() / 60.0
+                min_paro_productivo += dur
+                n_paros_productivos += 1
+
+            min_efectivo = total_ext_min - min_paro_productivo
+            if min_efectivo < 0:
+                min_efectivo = 0.0
+
+            f[13] = n_paros_productivos
+            f[14] = round(min_paro_productivo, 3)
+            f[15] = round(min_efectivo, 3)
 
     wb = Workbook()
 
@@ -279,7 +361,7 @@ def exportar_dia(fecha: str, ruta_destino: str):
         ws_ses.append(f)
     ws_ses.sheet_properties.tabColor = "1F4E78"
     for r in range(2, 2 + len(filas_sesion)):
-        ws_ses.cell(row=r, column=7).number_format = "0.0"
+        ws_ses.cell(row=r, column=7).number_format = "0.000"
     _tabla(ws_ses, f"A1:H{1 + len(filas_sesion)}", "TblSesiones", len(filas_sesion))
 
     # ---- Paros ----
@@ -291,7 +373,7 @@ def exportar_dia(fecha: str, ruta_destino: str):
         ws_par.append(f)
     ws_par.sheet_properties.tabColor = "C00000"
     for r in range(2, 2 + len(filas_paro)):
-        ws_par.cell(row=r, column=9).number_format = "0.0"
+        ws_par.cell(row=r, column=9).number_format = "0.000"
     _tabla(ws_par, f"A1:J{1 + len(filas_paro)}", "TblParos", len(filas_paro))
 
     # ---- Trabajos (todo por segmento, nada acumulado) ----
@@ -299,16 +381,16 @@ def exportar_dia(fecha: str, ruta_destino: str):
     enc_tra = ["Sesión", "Operador", "Folio", "Parte", "Meta",
                "Detectados", "Confirmados", "Diferencia",
                "Avance %", "Inicio", "Fin", "Modalidad", "Estado",
-               "Nº paros", "Min paro"]
+               "Nº paros", "Min paro", "Minutos productivos"]
     _formato_base(wb, ws_tra, enc_tra,
-                  [9, 24, 12, 14, 10, 12, 12, 12, 10, 19, 19, 16, 10, 10, 10])
+                  [9, 24, 12, 14, 10, 12, 12, 12, 10, 19, 19, 16, 10, 10, 10, 14])
     for f in filas_trabajo:
         ws_tra.append(f)
     ws_tra.sheet_properties.tabColor = "548235"
     for r in range(2, 2 + len(filas_trabajo)):
         ws_tra.cell(row=r, column=9).number_format = "0%"
-        ws_tra.cell(row=r, column=15).number_format = "0.0"
-    _tabla(ws_tra, f"A1:O{1 + len(filas_trabajo)}", "TblTrabajos", len(filas_trabajo))
+        ws_tra.cell(row=r, column=16).number_format = "0.000"
+    _tabla(ws_tra, f"A1:P{1 + len(filas_trabajo)}", "TblTrabajos", len(filas_trabajo))
 
     # ---- Resumen (KPIs con formulas + top causas estatico) ----
     ws_res = wb.create_sheet("Resumen", 0)
@@ -320,7 +402,8 @@ def exportar_dia(fecha: str, ruta_destino: str):
     ws_res["A1"].font = Font(bold=True, size=14)
     kpis = [
         ("Sesiones", "=COUNTA(Sesiones!A2:A1048576)"),
-        ("Cortes totales", "=SUM(Sesiones!E2:E1048576)"),
+        ("Cortes detectados", "=SUM(Trabajos!F2:F1048576)"),
+        ("Cortes confirmados", "=SUM(Trabajos!G2:G1048576)"),
         ("Min turno", "=SUM(Sesiones!G2:G1048576)"),
         # Min paro = todo MENOS las causas no productivas (`CAUSAS_NO_PRODUCTIVAS`):
         # computadora apagada (corte de luz, omision del operador) y baño/comida
@@ -333,17 +416,17 @@ def exportar_dia(fecha: str, ruta_destino: str):
          "\"<>Computadora apagada\")"),
         # Tiempo efectivo de corte: minutos en que la maquina estuvo cortando
         # (turno menos paro productivo).
-        ("Min produccion", "=B4-B5"),
-        ("Disponibilidad", "=IF(B4=0,0,B6/B4)"),
+        ("Min produccion", "=B5-B6"),
+        ("Disponibilidad", "=IF(B5=0,0,B7/B5)"),
         ("Nº paros",
          "=COUNTIFS(Paros!A2:A1048576,\"<>\",Paros!E2:E1048576,\"<>baño\","
          "Paros!E2:E1048576,\"<>comida\",Paros!E2:E1048576,"
          "\"<>Computadora apagada\")"),
         ("Segmentos folio×sesión", "=COUNTA(Trabajos!A2:A1048576)"),
         # Mismo resumen expresado en horas.
-        ("Hrs turno", "=B4/60"),
-        ("Hrs paro", "=B5/60"),
-        ("Hrs produccion", "=B6/60"),
+        ("Hrs turno", "=B5/60"),
+        ("Hrs paro", "=B6/60"),
+        ("Hrs produccion", "=B7/60"),
         # Informativas (NO entran en disponibilidad ni en el cruce): lo que se
         # salio de los agregados se reporta aparte, no se esconde.
         ("Nº esperas",
@@ -359,7 +442,7 @@ def exportar_dia(fecha: str, ruta_destino: str):
     for i, (etiqueta, formula) in enumerate(kpis, start=2):
         ws_res.cell(row=i, column=1, value=etiqueta)
         ws_res.cell(row=i, column=2, value=formula)
-    ws_res["B7"].number_format = "0.0%"
+    ws_res["B8"].number_format = "0.0%"
     for r in range(2, 2 + len(kpis)):
         ws_res.cell(row=r, column=1).font = Font(bold=True)
     top = sorted(por_causa.items(), key=lambda kv: kv[1]["min"], reverse=True)[:5]
@@ -372,7 +455,7 @@ def exportar_dia(fecha: str, ruta_destino: str):
     for i, (causa, d) in enumerate(top, start=base_top + 2):
         ws_res.cell(row=i, column=1, value=causa)
         ws_res.cell(row=i, column=2, value=d["paros"])
-        ws_res.cell(row=i, column=3, value=round(d["min"], 1))
+        ws_res.cell(row=i, column=3, value=round(d["min"], 3))
     ws_res.column_dimensions["C"].width = 14
     ws_res.freeze_panes = "A2"
 
@@ -404,15 +487,15 @@ def exportar_dia(fecha: str, ruta_destino: str):
         return inicio
 
     b1 = bloque("Por operador", ["Operador", "Cortes", "Paros", "Min paro"],
-                [[op, v["cortes"], v["paros"], round(v["min_paro"], 1)]
+                [[op, v["cortes"], v["paros"], round(v["min_paro"], 3)]
                  for op, v in sorted(por_operador.items())],
                 [26, 12, 10, 12])
     b2 = bloque("Por causa", ["Causa", "Paros", "Min"],
-                [[c, v["paros"], round(v["min"], 1)]
+                [[c, v["paros"], round(v["min"], 3)]
                  for c, v in sorted(por_causa.items(), key=lambda kv: -kv[1]["min"])],
                 [32, 10, 12])
     bloque("Por zona", ["Zona", "Paros", "Min"],
-           [[z, v["paros"], round(v["min"], 1)]
+           [[z, v["paros"], round(v["min"], 3)]
             for z, v in sorted(por_zona.items(), key=lambda kv: -kv[1]["min"])],
            [24, 10, 12])
     # Por folio: cortado/confirmados de sus segmentos + paros vinculados
@@ -424,13 +507,13 @@ def exportar_dia(fecha: str, ruta_destino: str):
              por_folio.get((folio, parte), {}).get("cortado", 0),
              por_folio.get((folio, parte), {}).get("conf", 0),
              paros_por_folio.get((folio, parte), {}).get("paros", 0),
-             round(paros_por_folio.get((folio, parte), {}).get("min", 0.0), 1)]
+             round(paros_por_folio.get((folio, parte), {}).get("min", 0.0), 3)]
             for (folio, parte) in claves_folio],
            [12, 16, 13, 13, 10, 12])
     causas_top = sorted(por_causa, key=lambda c: -por_causa[c]["min"])[:8]
     ops = sorted(por_operador)
     bloque("Matriz operador × causa (min)", ["Operador"] + causas_top,
-           [[op] + [round(matriz_op_causa[op][c], 1) for c in causas_top]
+           [[op] + [round(matriz_op_causa[op][c], 3) for c in causas_top]
             for op in ops],
            [26] + [14] * max(len(causas_top), 1))
 
@@ -537,7 +620,6 @@ def _recolectar_rango(fecha_inicio: str, fecha_fin: str):
         listar_sesiones_en_rango,
         listar_trabajos_de_sesion,
         obtener_paros_de_sesion,
-        paros_de_segmento,
     )
 
     filas_sesion, filas_paro, filas_trabajo = [], [], []
@@ -623,20 +705,105 @@ def _recolectar_rango(fecha_inicio: str, fecha_fin: str):
             agg = por_folio.setdefault(key, {"cortado": 0, "conf": 0})
             agg["cortado"] += t["cantidad_sesion"] or 0
             agg["conf"] += conf_seg
-        vistos = set()
-        base_filas = len(filas_trabajo) - len(trabajos)
-        for i in range(base_filas, len(filas_trabajo)):
-            f = filas_trabajo[i]
-            ini_seg = f[9]
-            fin_seg = None if f[10] == "En curso" else f[10]
-            for p in paros_de_segmento(sid, ini_seg, fin_seg):
-                if p["id"] in vistos or not _cuenta_como_paro(p["descripcion"]):
+
+            # Paros vinculados al folio de este trabajo: el rango del trabajo
+            # se extiende para abarcar todos los paros con folio vinculado
+            # (Primera pieza antes, esperas despues, etc.) y dentro de ese
+            # rango se restan solo los paros productivos para obtener el
+            # tiempo real de corte. Solo se consideran paros que tengan
+            # folio vinculado (misma FK de `trabajos.folio`); los paros sueltos
+            # (sin folio) no extienden el rango ni restan tiempo de este
+            # trabajo.
+            folio = t["folio"]
+            paros_con_folio = []
+            if folio is not None:
+                from src.database import obtener_conexion
+                try:
+                    conn = obtener_conexion()
+                    filas_paros = conn.execute(
+                        "SELECT p.id, c.descripcion, p.inicio_paro, p.fin_paro "
+                        "FROM paros_produccion p "
+                        "LEFT JOIN causas_paro c ON c.id = p.causa_id "
+                        "WHERE p.sesion_id=? AND p.folio=? "
+                        "ORDER BY p.inicio_paro",
+                        (sid, folio),
+                    ).fetchall()
+                    conn.close()
+                    for pf in filas_paros:
+                        p_ini = _parse_ts(pf["inicio_paro"])
+                        p_fin_str = pf["fin_paro"]
+                        p_fin = _parse_ts(p_fin_str) if p_fin_str else None
+                        if p_ini is None:
+                            continue
+                        paros_con_folio.append({
+                            "id": pf["id"],
+                            "descripcion": pf["descripcion"],
+                            "inicio": p_ini,
+                            "fin": p_fin,
+                        })
+                except Exception:  # noqa: BLE001 - no debe romper el export
+                    log.warning(
+                        "No se pudieron leer paros del folio %s sesion %s",
+                        folio, sid, exc_info=True,
+                    )
+                    paros_con_folio = []
+
+            # Rango del segmento (fila recien agregada en filas_trabajo[-1])
+            f = filas_trabajo[-1]
+            ini_seg = _parse_ts(f[9])
+            fin_seg_str = f[10]
+            fin_seg = None if fin_seg_str == "En curso" else _parse_ts(fin_seg_str)
+            if ini_seg is None:
+                f[13] = 0
+                f[14] = 0.0
+                continue
+            if fin_seg is None:
+                fin_seg = datetime.now()
+
+            # Rango extendido: desde el inicio mas temprano hasta el fin mas
+            # tarde entre el segmento y los paros vinculados al folio.
+            ini_ext = ini_seg
+            fin_ext = fin_seg
+            for p in paros_con_folio:
+                if p["inicio"] < ini_ext:
+                    ini_ext = p["inicio"]
+                p_fin = p["fin"] if p["fin"] is not None else datetime.now()
+                if p_fin > fin_ext:
+                    fin_ext = p_fin
+
+            # Tiempo total del rango extendido
+            total_ext_min = (fin_ext - ini_ext).total_seconds() / 60.0
+
+            # Tiempo de paro productivo (solo paros con folio vinculado).
+            # Se suma la duracion completa de cada paro productivo vinculado
+            # al folio (no solo la interseccion con el segmento original),
+            # porque el rango extendido ya los abarca a todos.
+            # Un paro se cuenta si toca el segmento en cualquier punto
+            # (inclusive bordes: inicio == fin_segmento o fin == inicio_segmento).
+            min_paro_productivo = 0.0
+            n_paros_productivos = 0
+            for p in paros_con_folio:
+                if not _cuenta_como_paro(p["descripcion"]):
                     continue
-                vistos.add(p["id"])
-                f[13] += 1
-                if p["duracion_min"] is not None:
-                    f[14] += p["duracion_min"]
-            f[14] = round(f[14], 1)
+                p_ini = p["inicio"]
+                p_fin = p["fin"] if p["fin"] is not None else datetime.now()
+                # El paro toca el segmento si empieza antes o igual al fin del
+                # segmento y termina (o sigue abierto) despues o igual al
+                # inicio del segmento.
+                if p_ini > fin_seg:
+                    continue
+                if p_fin is not None and p_fin < ini_seg:
+                    continue
+                dur = (p_fin - p_ini).total_seconds() / 60.0
+                min_paro_productivo += dur
+                n_paros_productivos += 1
+
+            min_efectivo = total_ext_min - min_paro_productivo
+            if min_efectivo < 0:
+                min_efectivo = 0.0
+
+            f[13] = n_paros_productivos
+            f[14] = round(min_efectivo, 3)
 
     return {
         "sesiones": filas_sesion,
@@ -659,7 +826,7 @@ def _hoja_sesiones(wb, filas, tabcolor="1F4E78", nombre="Sesiones", tabla_nombre
     for f in filas:
         ws.append(f)
     for r in range(2, 2 + len(filas)):
-        ws.cell(row=r, column=7).number_format = "0.0"
+        ws.cell(row=r, column=7).number_format = "0.000"
     _tabla(ws, f"A1:H{1 + len(filas)}", tabla_nombre, len(filas))
     return ws
 
@@ -673,7 +840,7 @@ def _hoja_paros(wb, filas, tabcolor="C00000", nombre="Paros", tabla_nombre="TblP
     for f in filas:
         ws.append(f)
     for r in range(2, 2 + len(filas)):
-        ws.cell(row=r, column=9).number_format = "0.0"
+        ws.cell(row=r, column=9).number_format = "0.000"
     _tabla(ws, f"A1:J{1 + len(filas)}", tabla_nombre, len(filas))
     return ws
 
@@ -691,7 +858,7 @@ def _hoja_trabajos(wb, filas, tabcolor="548235", nombre="Trabajos", tabla_nombre
         ws.append(f)
     for r in range(2, 2 + len(filas)):
         ws.cell(row=r, column=9).number_format = "0%"
-        ws.cell(row=r, column=15).number_format = "0.0"
+        ws.cell(row=r, column=15).number_format = "0.000"
     _tabla(ws, f"A1:O{1 + len(filas)}", tabla_nombre, len(filas))
     return ws
 
@@ -728,16 +895,16 @@ def _hoja_cruces(wb, datos, tabcolor="7030A0", nombre="Cruces"):
         return inicio
 
     bloque("Por operador", ["Operador", "Cortes", "Paros", "Min paro"],
-           [[op, v["cortes"], v["paros"], round(v["min_paro"], 1)]
+           [[op, v["cortes"], v["paros"], round(v["min_paro"], 3)]
             for op, v in sorted(datos["por_operador"].items())],
            [26, 12, 10, 12])
     bloque("Por causa", ["Causa", "Paros", "Min"],
-           [[c, v["paros"], round(v["min"], 1)]
+           [[c, v["paros"], round(v["min"], 3)]
             for c, v in sorted(datos["por_causa"].items(),
                                key=lambda kv: -kv[1]["min"])],
            [32, 10, 12])
     bloque("Por zona", ["Zona", "Paros", "Min"],
-           [[z, v["paros"], round(v["min"], 1)]
+           [[z, v["paros"], round(v["min"], 3)]
             for z, v in sorted(datos["por_zona"].items(),
                                key=lambda kv: -kv[1]["min"])],
            [24, 10, 12])
@@ -780,7 +947,8 @@ def _hoja_resumen_comparativo(wb, res_a, res_b, etiqueta_a, etiqueta_b,
     def kpis(datos):
         """Lista de (etiqueta, valor numerico) de un rango."""
         sesiones = len(datos["sesiones"])
-        cortes = sum(f[4] for f in datos["sesiones"])
+        detectados = sum(f[5] for f in datos["trabajos"])
+        confirmados = sum(f[6] for f in datos["trabajos"])
         min_turno = sum(f[6] for f in datos["sesiones"])
         min_paro = sum(v["min_paro"] for v in datos["por_operador"].values())
         n_paros = sum(v["paros"] for v in datos["por_operador"].values())
@@ -790,10 +958,11 @@ def _hoja_resumen_comparativo(wb, res_a, res_b, etiqueta_a, etiqueta_b,
         disp = (min_produccion / min_turno) if min_turno else 0
         return [
             ("Sesiones", sesiones),
-            ("Cortes totales", cortes),
-            ("Min turno", round(min_turno, 1)),
-            ("Min paro", round(min_paro, 1)),
-            ("Min produccion", round(min_produccion, 1)),
+            ("Cortes detectados", detectados),
+            ("Cortes confirmados", confirmados),
+            ("Min turno", round(min_turno, 3)),
+            ("Min paro", round(min_paro, 3)),
+            ("Min produccion", round(min_produccion, 3)),
             ("Disponibilidad", round(disp, 4)),
             ("Nº paros", n_paros),
             ("Segmentos folio×sesión", len(datos["trabajos"])),
@@ -828,9 +997,9 @@ def _hoja_resumen_comparativo(wb, res_a, res_b, etiqueta_a, etiqueta_b,
         ca = top_a[i] if i < len(top_a) else ("", {"min": 0.0, "paros": 0})
         cb = top_b[i] if i < len(top_b) else ("", {"min": 0.0, "paros": 0})
         ws.cell(row=fila, column=1, value=ca[0])
-        ws.cell(row=fila, column=2, value=round(ca[1]["min"], 1))
+        ws.cell(row=fila, column=2, value=round(ca[1]["min"], 3))
         ws.cell(row=fila, column=3, value=cb[0])
-        ws.cell(row=fila, column=4, value=round(cb[1]["min"], 1))
+        ws.cell(row=fila, column=4, value=round(cb[1]["min"], 3))
         fila += 1
 
     ws.freeze_panes = "A2"
